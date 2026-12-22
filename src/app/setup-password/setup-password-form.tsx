@@ -7,6 +7,7 @@ import { EtiquetaCampo } from "@/components/common/etiqueta-obligatoria"
 import { Button } from "@/components/ui/button"
 import { Field, FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { AYUDA_CONTRASENA, LARGO_MINIMO_CONTRASENA, problemaContrasena } from "@/lib/domain/rules"
 import { browserSupabase } from "@/lib/services/edge-transport"
 
 export function SetupPasswordForm({ invitationUserId }: { invitationUserId: string | null }) {
@@ -30,8 +31,9 @@ export function SetupPasswordForm({ invitationUserId }: { invitationUserId: stri
     event.preventDefault()
     setError(null)
 
-    if (password.length < 12) {
-      setError("La contraseña debe tener al menos 12 caracteres.")
+    const problema = problemaContrasena(password)
+    if (problema) {
+      setError(problema)
       return
     }
     if (password !== confirmation) {
@@ -90,12 +92,12 @@ export function SetupPasswordForm({ invitationUserId }: { invitationUserId: stri
             id="new-password"
             type="password"
             autoComplete="new-password"
-            minLength={12}
+            minLength={LARGO_MINIMO_CONTRASENA}
             required
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
-          <p className="text-xs text-muted-foreground">Usá al menos 12 caracteres.</p>
+          <p className="text-xs text-muted-foreground">{AYUDA_CONTRASENA}</p>
         </Field>
         <Field>
           <EtiquetaCampo htmlFor="confirm-password" requerido>
@@ -105,7 +107,7 @@ export function SetupPasswordForm({ invitationUserId }: { invitationUserId: stri
             id="confirm-password"
             type="password"
             autoComplete="new-password"
-            minLength={12}
+            minLength={LARGO_MINIMO_CONTRASENA}
             required
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}

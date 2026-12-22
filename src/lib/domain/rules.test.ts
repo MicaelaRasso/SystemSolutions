@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { CATALOGO_SEMILLA } from "./catalogos"
 import {
+  problemaContrasena,
   alcanceCliente,
   camposSinResolver,
   contactoPropuesto,
@@ -296,5 +297,24 @@ describe("contactoPropuesto", () => {
       contactoPropuesto({ contacto: "", telefono: "" }, { contacto: "", telefono: "" }),
     ).toEqual({})
     expect(contactoPropuesto(undefined, { contacto: "", telefono: "" })).toEqual({})
+  })
+})
+
+describe("problemaContrasena", () => {
+  it("acepta una contraseña de 9 con minúscula, mayúscula, número y especial", () => {
+    expect(problemaContrasena("Sistema1!")).toBeNull()
+  })
+
+  it("rechaza contraseñas de menos de 8 caracteres", () => {
+    expect(problemaContrasena("Ab1!xyz")).toBe("La contraseña debe tener al menos 8 caracteres.")
+  })
+
+  it("indica cada tipo de carácter que falta", () => {
+    expect(problemaContrasena("sistema1!")).toBe("La contraseña debe incluir al menos una mayúscula.")
+    expect(problemaContrasena("SISTEMA1!")).toBe("La contraseña debe incluir al menos una minúscula.")
+    expect(problemaContrasena("Sistemas!")).toBe("La contraseña debe incluir al menos un número.")
+    expect(problemaContrasena("Sistema12")).toBe(
+      "La contraseña debe incluir al menos un carácter especial (por ejemplo ! @ # $ %).",
+    )
   })
 })

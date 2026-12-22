@@ -14,7 +14,7 @@ export default function ResetPasswordPage() {
           <Logo className="text-xl" />
           <h1 className="text-2xl font-semibold tracking-tight">Elegí una contraseña nueva</h1>
           <p className="text-sm text-muted-foreground">
-            Usá al menos 12 caracteres para recuperar el acceso a tu cuenta.
+            Elegí una contraseña nueva para recuperar el acceso a tu cuenta.
           </p>
         </div>
         <ResetPasswordForm />

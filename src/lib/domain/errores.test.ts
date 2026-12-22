@@ -160,6 +160,37 @@ describe("traducirMensajeError", () => {
     ).toMatch(/Evaluada/)
   })
 
+  it.each([
+    ["Use account security to change your own password", /Seguridad de la cuenta/],
+    ["Only a Súper administrador can set administrator passwords", /Súper administrador/],
+    [
+      "Only a Súper administrador can provision administrator accounts",
+      /crear cuentas de administrador/,
+    ],
+    ["This account password cannot be set by an administrator", /no se puede restablecer/],
+    ["Account was not found", /No se encontró la cuenta/],
+    ["Only an active Administrador can set account passwords", /administrador activo/],
+  ])("traduce los errores de restablecer la contraseña %s", (mensaje, esperado) => {
+    const traducido = traducirMensajeError(mensaje)
+    expect(traducido).not.toBe(mensaje)
+    expect(traducido).toMatch(esperado)
+  })
+
+  it.each([
+    ["Taller not found", /No se encontró el taller/],
+    ["Only an active Administrador can delete a Taller", /eliminar un taller/],
+    ["Only an active Administrador can create a Taller account", /crear la cuenta de un taller/],
+    ["Delete the workshop account before deleting the workshop", /Primero eliminá la cuenta/],
+    ["This workshop has history and cannot be deleted; keep it inactive", /dejalo inactivo/],
+    ["This workshop already has an account", /ya tiene una cuenta/],
+    ["Only an active Administrador can manage Taller Móvil accounts", /administrador activo/],
+    ["Taller Móvil account was not found", /cuenta del taller/],
+  ])("traduce los errores de talleres sin cuenta %s", (mensaje, esperado) => {
+    const traducido = traducirMensajeError(mensaje)
+    expect(traducido).not.toBe(mensaje)
+    expect(traducido).toMatch(esperado)
+  })
+
   it("conserva los mensajes desconocidos y los que ya están en español", () => {
     expect(traducirMensajeError("Algo inesperado")).toBe("Algo inesperado")
     expect(traducirMensajeError("requestId must be a UUID")).toBe("requestId must be a UUID")

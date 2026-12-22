@@ -1,6 +1,7 @@
 import { routeNotFound } from "../_shared/http.ts"
-import { createAuthAdmin, emailChangeRedirectTo, invitationRedirectTo, passwordRecoveryRedirectTo, requireCreatedUser } from "../_shared/admin.ts"
+import { createAuthAdmin, invitationRedirectTo, passwordRecoveryRedirectTo, requireCreatedUser } from "../_shared/admin.ts"
 import { HttpError } from "../_shared/errors.ts"
+import { passwordPolicyProblem } from "../_shared/password-policy.ts"
 import { runtimeEnv } from "../_shared/runtime-env.ts"
 import { serveFunction, type RouteHandler } from "../_shared/transport.ts"
 
@@ -46,46 +47,6 @@ const recordFailedInvite = (db: Parameters<typeof accountRpc>[0], details: Recor
     event_details: details,
   })
 
-const escapeHtml = (value: string) => value
-  .replaceAll("&", "&amp;")
-  .replaceAll("<", "&lt;")
-  .replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;")
-  .replaceAll("'", "&#39;")
-
-const sendWorkshopEmailChangeLink = async (
-  recipient: string,
-  newEmail: string,
-  actionLink: string,
-  destination: "actual" | "nuevo",
-) => {
-  const env = runtimeEnv()
-  const host = env.SMTP_HOST ?? "smtp.resend.com"
-  const port = Number(env.SMTP_PORT ?? "2587")
-  if (!env.SMTP_USERNAME || !env.SMTP_PASSWORD || !env.SMTP_FROM)
-    throw new HttpError(500, "SMTP sender credentials are not configured")
-  const nodemailer = await import("npm:nodemailer@9.0.3")
-  const transporter = nodemailer.default.createTransport({
-    host,
-    port,
-    secure: port === 465 || port === 2465,
-    requireTLS: port !== 465 && port !== 2465,
-    auth: { user: env.SMTP_USERNAME, pass: env.SMTP_PASSWORD },
-    connectionTimeout: 10_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 15_000,
-  })
-  const label = destination === "actual" ? "correo actual" : "nuevo correo"
-  const subject = "Confirmá el cambio de correo — System Solutions"
-  const text = `Se solicitó cambiar el correo de una Cuenta de Taller Móvil a ${newEmail}. Confirmá desde el ${label}: ${actionLink}\n\nEl cambio se completa cuando se confirmen los enlaces del correo actual y del nuevo. Si no esperabas este cambio, contactá a un Administrador.`
-  const html = `<!doctype html><html lang="es"><body style="font-family:Arial,sans-serif;color:#142c4c"><h2>SYSTEM SOLUTIONS</h2><h1>Confirmá el cambio de correo</h1><p>Se solicitó cambiar el correo de una Cuenta de Taller Móvil a <strong>${escapeHtml(newEmail)}</strong>.</p><p>Confirmá desde el ${label} para continuar.</p><p><a href="${escapeHtml(actionLink)}">Confirmar cambio de correo</a></p><p>El cambio se completa cuando se confirmen los enlaces del correo actual y del nuevo. Si no esperabas este cambio, contactá a un Administrador.</p></body></html>`
-  try {
-    await transporter.sendMail({ from: env.SMTP_FROM, to: recipient, subject, text, html })
-  } finally {
-    transporter.close()
-  }
-}
-
 export const completeAdminPasswordRecovery = async (
   db: Parameters<typeof accountRpc>[0],
   accountId: string,
@@ -101,6 +62,98 @@ export const completeAdminPasswordRecovery = async (
   })
   if (audited.error) return audited
   return { data: { sent: true }, error: null }
+}
+
+type RpcResult = Awaited<ReturnType<typeof accountRpc>>
+type AuthAdmin = Awaited<ReturnType<typeof createAuthAdmin>>
+
+// Validates the optional password of a Taller Móvil account request. With a
+// password the account is created already active and no email is sent;
+// without one, the owner receives an invitation (default flow).
+const workshopAccountPassword = (body: Record<string, unknown>) => {
+  const password = typeof body.password === "string" && body.password !== "" ? body.password : null
+  if (password !== null) {
+    const problem = passwordPolicyProblem(password)
+    if (problem) throw new HttpError(400, problem)
+    const email = typeof body.email === "string" ? body.email.trim() : ""
+    if (!email.includes("@")) throw new HttpError(400, "El email de la cuenta no es válido")
+  }
+  return password
+}
+
+// Creates the Auth user of a Taller Móvil account (invitation or password),
+// registers it through `register` and rolls the Auth user back on failure.
+// Returns the new account id, or the registration RPC failure to pass through.
+const provisionWorkshopAccount = async (
+  db: Parameters<typeof accountRpc>[0],
+  auth: AuthAdmin,
+  request: Request,
+  input: { email: string; password: string | null; nombre: unknown },
+  register: (accountId: string) => Promise<RpcResult>,
+): Promise<{ accountId: string } | { failure: RpcResult }> => {
+  if (input.password !== null) {
+    // Create unconfirmed and without a password: the activation trigger
+    // (auth_user_activate_pending_cuenta) only fires on UPDATE, after the
+    // pending Cuenta exists. The password is never logged or returned.
+    const created = await auth.auth.admin.createUser({
+      email: input.email.trim(),
+      email_confirm: false,
+      user_metadata: { nombre: input.nombre, apellido: "" },
+    })
+    if (created.error) {
+      const isDuplicate = /already|exists|registered|duplicate/i.test(created.error.message)
+      const audited = await recordFailedInvite(db, { reason: isDuplicate ? "duplicate_email" : "auth_create_failed" })
+      if (audited.error) return { failure: audited }
+      if (isDuplicate)
+        throw new HttpError(409, "Ya existe una cuenta con ese email")
+      throw new HttpError(502, "No se pudo crear la cuenta del Taller")
+    }
+    const accountId = requireCreatedUser(created.data.user, "No se pudo crear la cuenta del Taller")
+    const registered = await register(accountId)
+    if (registered.error) {
+      const rollback = await auth.auth.admin.deleteUser(accountId)
+      if (rollback.error)
+        throw new Error(`No se pudo registrar la cuenta y falló la reversión de Auth: ${rollback.error.message}`)
+      const audited = await recordFailedInvite(db, { reason: "account_registration_failed" })
+      if (audited.error) return { failure: audited }
+      return { failure: registered }
+    }
+    const activated = await auth.auth.admin.updateUserById(accountId, { password: input.password, email_confirm: true })
+    if (activated.error) {
+      // Deleting the Auth user cascades to cuentas and taller_cuentas; the
+      // talleres_moviles row stays as a Taller without a Cuenta.
+      const rollback = await auth.auth.admin.deleteUser(accountId)
+      if (rollback.error)
+        throw new Error(`No se pudo activar la cuenta y falló la reversión de Auth: ${rollback.error.message}`)
+      await recordFailedInvite(db, { reason: "auth_activation_failed" })
+      throw new HttpError(502, "No se pudo crear la cuenta del Taller")
+    }
+    return { accountId }
+  }
+  const redirectTo = invitationRedirectTo(request)
+  const invited = await auth.auth.admin.inviteUserByEmail(input.email, {
+    data: { nombre: input.nombre, apellido: "" },
+    ...(redirectTo ? { redirectTo } : {}),
+  })
+  if (invited.error) {
+    const isDuplicate = /already|exists|registered|duplicate/i.test(invited.error.message)
+    const audited = await recordFailedInvite(db, { reason: isDuplicate ? "duplicate_email" : "auth_invite_failed" })
+    if (audited.error) return { failure: audited }
+    if (isDuplicate)
+      throw new HttpError(409, "Ya existe una cuenta con ese email")
+    throw new HttpError(502, "No se pudo enviar la invitación")
+  }
+  const accountId = requireCreatedUser(invited.data.user, invited.error?.message ?? "No se pudo crear la cuenta del Taller")
+  const registered = await register(accountId)
+  if (registered.error) {
+    const rollback = await auth.auth.admin.deleteUser(accountId)
+    if (rollback.error)
+      throw new Error(`No se pudo registrar la cuenta y falló la reversión de Auth: ${rollback.error.message}`)
+    const audited = await recordFailedInvite(db, { reason: "account_registration_failed" })
+    if (audited.error) return { failure: audited }
+    return { failure: registered }
+  }
+  return { accountId }
 }
 
 export const identityAdminHandler: RouteHandler = async ({ request, route, body, actor, db, correlationId, accountContext }) => {
@@ -139,6 +192,13 @@ export const identityAdminHandler: RouteHandler = async ({ request, route, body,
       throw new HttpError(400, "El rol de administrador no es válido")
     const email = typeof body.email === "string" ? body.email.trim() : ""
     if (!email || !email.includes("@")) throw new HttpError(400, "El email de la cuenta no es válido")
+    // With a password the account is created already active and no email is
+    // sent; without one, the owner receives an invitation (default flow).
+    const password = typeof body.password === "string" && body.password !== "" ? body.password : null
+    if (password !== null) {
+      const problem = passwordPolicyProblem(password)
+      if (problem) throw new HttpError(400, problem)
+    }
     const authorized = await accountRpc(db, "api_authorize_admin_account_create", {
       account_email: email,
       account_role: role,
@@ -147,6 +207,56 @@ export const identityAdminHandler: RouteHandler = async ({ request, route, body,
     // the right HTTP status and the sensitive-attempt audit path.
     if (authorized.error) return authorized
     const auth = await createAuthAdmin()
+    if (password !== null) {
+      // Same sequence as mobile workshops: the activation trigger
+      // (auth_user_activate_pending_cuenta) only fires on UPDATE, after the
+      // pending Cuenta exists. The password is never logged or returned.
+      const created = await auth.auth.admin.createUser({
+        email,
+        email_confirm: false,
+        user_metadata: { nombre: body.nombre, apellido: body.apellido },
+      })
+      if (created.error) {
+        const isDuplicate = /already|exists|registered|duplicate/i.test(created.error.message)
+        const audited = await recordFailedInvite(db, { reason: isDuplicate ? "duplicate_email" : "auth_create_failed" })
+        if (audited.error) return audited
+        if (isDuplicate)
+          throw new HttpError(409, "Ya existe una cuenta con ese email")
+        throw new HttpError(502, "No se pudo crear la cuenta de administrador")
+      }
+      const accountId = requireCreatedUser(created.data.user, "No se pudo crear la cuenta de administrador")
+      let registered
+      try {
+        registered = await accountRpc(db, "api_create_admin_account", {
+          account_id: accountId,
+          account_role: role,
+        })
+      } catch (error) {
+        const rollback = await auth.auth.admin.deleteUser(accountId)
+        if (rollback.error)
+          throw new Error(`No se pudo registrar la cuenta y falló la reversión de Auth: ${rollback.error.message}`)
+        throw error
+      }
+      if (registered.error) {
+        const rollback = await auth.auth.admin.deleteUser(accountId)
+        if (rollback.error)
+          throw new Error(`No se pudo registrar la cuenta y falló la reversión de Auth: ${rollback.error.message}`)
+        const audited = await recordFailedInvite(db, { reason: "account_registration_failed" })
+        if (audited.error) return audited
+        return registered
+      }
+      const activated = await auth.auth.admin.updateUserById(accountId, { password, email_confirm: true })
+      if (activated.error) {
+        // Deleting the Auth user cascades to the pending Cuenta.
+        const rollback = await auth.auth.admin.deleteUser(accountId)
+        if (rollback.error)
+          throw new Error(`No se pudo activar la cuenta y falló la reversión de Auth: ${rollback.error.message}`)
+        await recordFailedInvite(db, { reason: "auth_activation_failed" })
+        throw new HttpError(502, "No se pudo crear la cuenta de administrador")
+      }
+      const rows = await accountRpc(db, "api_admin_accounts")
+      return { data: rowBy(rows.data, "id", accountId) ?? registered.data, error: rows.error }
+    }
     const redirectTo = invitationRedirectTo(request)
     const invited = await auth.auth.admin.inviteUserByEmail(email, {
       data: { nombre: body.nombre, apellido: body.apellido },
@@ -262,6 +372,40 @@ export const identityAdminHandler: RouteHandler = async ({ request, route, body,
   if (route[0] === "accounts" && route[2] === "email-recovery" && request.method === "POST" && route.length === 3)
     throw new HttpError(501, "Supabase Auth no permite enviar un cambio de email administrado con verificación de la nueva dirección")
 
+  if (route[0] === "accounts" && request.method === "POST" && route.length === 3 && route[2] === "password") {
+    // An administrator sets another account's password directly (no email).
+    // email_confirm also activates a still-pending invited account through
+    // the auth_user_activate_pending_cuenta trigger. The password is never
+    // logged, audited, or returned.
+    const password = typeof body.password === "string" ? body.password : ""
+    const problem = passwordPolicyProblem(password)
+    if (problem) throw new HttpError(400, problem)
+    const authorized = await accountRpc(db, "api_authorize_account_password_set", { target: route[1] })
+    if (authorized.error) return authorized
+    const target = authorized.data && typeof authorized.data === "object"
+      ? authorized.data as Record<string, unknown>
+      : null
+    const accountId = typeof target?.id === "string" ? target.id : null
+    if (!accountId) throw new HttpError(404, "No se encontró la cuenta")
+
+    const auth = await createAuthAdmin()
+    const updated = await auth.auth.admin.updateUserById(accountId, { password, email_confirm: true })
+    const recordPasswordSet = (outcome: "exitoso" | "fallido", details: Record<string, unknown> = {}) =>
+      accountRpc(db, "api_record_auth_event", {
+        action_name: "account_password_set_by_admin",
+        target_account: accountId,
+        event_outcome: outcome,
+        event_details: details,
+      })
+    if (updated.error) {
+      await recordPasswordSet("fallido", { reason: "auth_update_failed" })
+      throw new HttpError(502, "No se pudo restablecer la contraseña")
+    }
+    const audited = await recordPasswordSet("exitoso")
+    if (audited.error) return audited
+    return { data: { updated: true }, error: null }
+  }
+
   if (route[0] === "accounts" && request.method === "POST" && route.length === 3 && route[2] === "recovery") {
     const target = await accountRpc(db, "api_admin_recovery_email", { target: route[1] })
     if (target.error) return target
@@ -363,6 +507,9 @@ export const identityAdminHandler: RouteHandler = async ({ request, route, body,
   if (route[0] === "mobile-workshops" && request.method === "GET" && route.length === 1)
     return db.rpc("api_workshops")
 
+  // The administrator changes the workshop email directly, already confirmed
+  // and without verification emails (the current address may be fictitious).
+  // The auth_user_email_change_revokes_sessions trigger signs the tablet out.
   if (route[0] === "mobile-workshops" && route[2] === "email" && request.method === "POST" && route.length === 3) {
     const email = typeof body.email === "string" ? body.email.trim() : ""
     if (!/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "Ingresá un email válido")
@@ -378,48 +525,40 @@ export const identityAdminHandler: RouteHandler = async ({ request, route, body,
     if (email.toLowerCase() === currentEmail.toLowerCase())
       throw new HttpError(400, "Ingresá un correo distinto al actual")
 
-    const auth = await createAuthAdmin()
-    const redirectTo = emailChangeRedirectTo(request)
-    const currentLink = await auth.auth.admin.generateLink({
-      type: "email_change_current",
-      email: currentEmail,
-      newEmail: email,
-      ...(redirectTo ? { redirectTo } : {}),
-    })
-    if (currentLink.error) throw new HttpError(409, "No se pudo preparar el enlace para el correo actual")
-    const newLink = await auth.auth.admin.generateLink({
-      type: "email_change_new",
-      email: currentEmail,
-      newEmail: email,
-      ...(redirectTo ? { redirectTo } : {}),
-    })
-    const currentActionLink = currentLink.data?.properties?.action_link
-    const newActionLink = newLink.data?.properties?.action_link
-    if (currentLink.error || newLink.error || !currentActionLink || !newActionLink)
-      throw new HttpError(409, "No se pudieron preparar los enlaces de verificación")
-
-    const requestedAudit = await accountRpc(db, "api_record_workshop_account_event", {
-      target: accountId,
-      action_name: "email_change_requested",
-      event_outcome: "solicitado",
-      event_details: { initiated_by_administrator: true },
-    })
-    if (requestedAudit.error) return requestedAudit
-
-    try {
-      await sendWorkshopEmailChangeLink(currentEmail, email, currentActionLink, "actual")
-      await sendWorkshopEmailChangeLink(email, email, newActionLink, "nuevo")
-    } catch {
+    // GoTrue answers an email in use with an opaque internal error, so check first.
+    const inUse = await accountRpc(db, "api_account_email_in_use", { account_email: email, except_account: accountId })
+    if (inUse.error) return inUse
+    if (inUse.data === true) {
       await accountRpc(db, "api_record_workshop_account_event", {
         target: accountId,
-        action_name: "email_change_requested",
+        action_name: "email_changed_by_administrator",
         event_outcome: "fallido",
-        event_details: { reason: "email_delivery_failed" },
+        event_details: { reason: "duplicate_email" },
       })
-      throw new HttpError(502, "No se pudieron enviar los correos de verificación")
+      throw new HttpError(409, "Ya existe una cuenta con ese email")
     }
 
-    return { data: { verificationRequired: true }, error: null }
+    const auth = await createAuthAdmin()
+    const changed = await auth.auth.admin.updateUserById(accountId, { email, email_confirm: true })
+    if (changed.error) {
+      const isDuplicate = /already|exists|registered|duplicate|unique/i.test(changed.error.message)
+      await accountRpc(db, "api_record_workshop_account_event", {
+        target: accountId,
+        action_name: "email_changed_by_administrator",
+        event_outcome: "fallido",
+        event_details: { reason: isDuplicate ? "duplicate_email" : "auth_update_failed" },
+      })
+      if (isDuplicate) throw new HttpError(409, "Ya existe una cuenta con ese email")
+      throw new HttpError(502, "No se pudo cambiar el correo del taller")
+    }
+
+    await accountRpc(db, "api_record_workshop_account_event", {
+      target: accountId,
+      action_name: "email_changed_by_administrator",
+      event_outcome: "exitoso",
+      event_details: {},
+    })
+    return { data: { changed: true }, error: null }
   }
 
   if (route[0] === "mobile-workshops" && route[2] === "account" && request.method === "DELETE" && route.length === 3) {
@@ -473,41 +612,63 @@ export const identityAdminHandler: RouteHandler = async ({ request, route, body,
   }
 
   if (route[0] === "mobile-workshops" && request.method === "POST" && route.length === 1) {
+    const password = workshopAccountPassword(body)
     const authorized = await accountRpc(db, "api_authorize_account_provisioning", {
       account_kind: "taller_movil",
       target_client: null,
     })
     if (authorized.error) return authorized
     const auth = await createAuthAdmin()
-    const redirectTo = invitationRedirectTo(request)
-    const invited = await auth.auth.admin.inviteUserByEmail(String(body.email), {
-      data: { nombre: body.nombre ?? body.name ?? body.nombre_taller, apellido: "" },
-      ...(redirectTo ? { redirectTo } : {}),
-    })
-    if (invited.error) {
-      const isDuplicate = /already|exists|registered|duplicate/i.test(invited.error.message)
-      const audited = await recordFailedInvite(db, { reason: isDuplicate ? "duplicate_email" : "auth_invite_failed" })
-      if (audited.error) return audited
-      if (isDuplicate)
-        throw new HttpError(409, "Ya existe una cuenta con ese email")
-      throw new HttpError(502, "No se pudo enviar la invitación")
-    }
-    const accountId = requireCreatedUser(invited.data.user, invited.error?.message ?? "No se pudo crear la cuenta del Taller")
-    const workshop = await accountRpc(db, "api_create_workshop", {
-      workshop_name: body.nombre,
-      workshop_color: body.color,
-      account_id: accountId,
-    })
-    if (workshop.error) {
-      const rollback = await auth.auth.admin.deleteUser(accountId)
-      if (rollback.error)
-        throw new Error(`No se pudo registrar la cuenta y falló la reversión de Auth: ${rollback.error.message}`)
-      const audited = await recordFailedInvite(db, { reason: "account_registration_failed" })
-      if (audited.error) return audited
-      return workshop
-    }
+    const provisioned = await provisionWorkshopAccount(
+      db,
+      auth,
+      request,
+      { email: String(body.email), password, nombre: body.nombre ?? body.name ?? body.nombre_taller },
+      (accountId) => accountRpc(db, "api_create_workshop", {
+        workshop_name: body.nombre,
+        workshop_color: body.color,
+        account_id: accountId,
+      }),
+    )
+    if ("failure" in provisioned) return provisioned.failure
     const rows = await db.rpc("api_workshops")
-    return { data: rowBy(rows.data, "usuario_id", accountId), error: rows.error }
+    return { data: rowBy(rows.data, "usuario_id", provisioned.accountId), error: rows.error }
+  }
+
+  if (route[0] === "mobile-workshops" && request.method === "DELETE" && route.length === 2)
+    return db.rpc("api_delete_workshop", { target: route[1] })
+
+  // Adds an access account to an existing Taller Móvil that has none, with the
+  // same two modes as the creation. api_attach_workshop_account activates the
+  // Taller so the Auth confirmation can activate the new Cuenta.
+  if (route[0] === "mobile-workshops" && route[2] === "account" && request.method === "POST" && route.length === 3) {
+    const password = workshopAccountPassword(body)
+    const email = typeof body.email === "string" ? body.email.trim() : ""
+    if (!email.includes("@")) throw new HttpError(400, "El email de la cuenta no es válido")
+    const authorized = await accountRpc(db, "api_authorize_account_provisioning", {
+      account_kind: "taller_movil",
+      target_client: null,
+    })
+    if (authorized.error) return authorized
+    // Check before any Auth call so no invitation is sent for a Taller that
+    // cannot receive the account; the RPC repeats the check atomically.
+    const current = await accountRpc(db, "api_workshops")
+    if (current.error) return current
+    const workshop = rowBy(current.data, "id", route[1]) as Record<string, unknown> | undefined
+    if (!workshop) throw new HttpError(404, "No se encontró el Taller Móvil")
+    if (workshop.usuario_id) throw new HttpError(409, "El Taller Móvil ya tiene una cuenta de acceso")
+
+    const auth = await createAuthAdmin()
+    const provisioned = await provisionWorkshopAccount(
+      db,
+      auth,
+      request,
+      { email, password, nombre: workshop.nombre },
+      (accountId) => accountRpc(db, "api_attach_workshop_account", { target: route[1], account_id: accountId }),
+    )
+    if ("failure" in provisioned) return provisioned.failure
+    const rows = await db.rpc("api_workshops")
+    return { data: rowBy(rows.data, "id", route[1]), error: rows.error }
   }
 
   if (route[0] === "mobile-workshops" && request.method === "PATCH" && route.length === 2) {

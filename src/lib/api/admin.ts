@@ -119,14 +119,21 @@ export function createAdminApi(edge: EdgeAccessClient) {
     },
     workshops: {
       list: async () => (await edge.request("mobile-workshops", workshopDtoSchema.array())).map((row): TallerConCuenta => ({ id: row.id, nombre: row.nombre, color: row.color, activo: row.activo, usuarioId: row.usuario_id ?? "", email: row.email, estadoCuenta: row.estado_cuenta })),
-      create: async (data: { nombre: string; color: string; email: string }) => {
-        const row = await edge.request("mobile-workshops", workshopDtoSchema, { method: "POST", body: json(data) })
+      create: async ({ password, ...data }: { nombre: string; color: string; email: string; password?: string }) => {
+        // Con contraseña la cuenta queda activa sin enviar correo; sin ella, se invita por email.
+        const row = await edge.request("mobile-workshops", workshopDtoSchema, { method: "POST", body: json(password ? { ...data, password } : data) })
         return { id: row.id, nombre: row.nombre, color: row.color, activo: row.activo, usuarioId: row.usuario_id ?? "", email: row.email, estadoCuenta: row.estado_cuenta }
       },
       update: async (id: ID, data: Partial<{ nombre: string; color: string; email: string; activo: boolean }>) => {
         if (data.email !== undefined) throw new Error("El cambio de email requiere verificación")
         const current = (await edge.request("mobile-workshops", workshopDtoSchema.array())).find((row) => row.id === id)
         const row = await edge.request(`mobile-workshops/${id}`, workshopDtoSchema, { method: "PATCH", body: json({ nombre: data.nombre ?? current?.nombre, color: data.color ?? current?.color, activo: data.activo ?? current?.activo }) })
+        return { id: row.id, nombre: row.nombre, color: row.color, activo: row.activo, usuarioId: row.usuario_id ?? "", email: row.email, estadoCuenta: row.estado_cuenta }
+      },
+      delete: (id: ID) => edge.request(`mobile-workshops/${id}`, z.object({ deleted: z.literal(true) }), { method: "DELETE" }).then(() => undefined),
+      attachAccount: async (id: ID, { email, password }: { email: string; password?: string }) => {
+        // Mismos dos modos que el alta: con contraseña la cuenta queda activa; sin ella, se invita por email.
+        const row = await edge.request(`mobile-workshops/${id}/account`, workshopDtoSchema, { method: "POST", body: json(password ? { email: email.trim(), password } : { email: email.trim() }) })
         return { id: row.id, nombre: row.nombre, color: row.color, activo: row.activo, usuarioId: row.usuario_id ?? "", email: row.email, estadoCuenta: row.estado_cuenta }
       },
     },

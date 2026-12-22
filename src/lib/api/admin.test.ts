@@ -86,3 +86,75 @@ describe("Cuenta lifecycle mapping", () => {
     ])
   })
 })
+
+describe("Taller Móvil creation", () => {
+  const workshopDto = {
+    id: "taller-1",
+    nombre: "Taller 4",
+    color: "#123456",
+    activo: true,
+    usuario_id: "account-1",
+    email: "taller4@example.test",
+    estado_cuenta: "activa",
+  }
+  const sentBody = (request: ReturnType<typeof vi.fn>) =>
+    JSON.parse((request.mock.calls[0][2] as { body: string }).body) as Record<string, unknown>
+
+  it("sends an invitation request without a password field", async () => {
+    const request = vi.fn().mockResolvedValue(workshopDto)
+    const api = createAdminApi({ request } as unknown as EdgeAccessClient)
+
+    await api.workshops.create({ nombre: "Taller 4", color: "#123456", email: "taller4@example.test", password: "" })
+
+    expect(sentBody(request)).toEqual({ nombre: "Taller 4", color: "#123456", email: "taller4@example.test" })
+  })
+
+  it("sends the password only when it is provided", async () => {
+    const request = vi.fn().mockResolvedValue(workshopDto)
+    const api = createAdminApi({ request } as unknown as EdgeAccessClient)
+
+    await expect(
+      api.workshops.create({ nombre: "Taller 4", color: "#123456", email: "taller4@example.test", password: "Taller#2026" }),
+    ).resolves.toMatchObject({ id: "taller-1", estadoCuenta: "activa" })
+
+    expect(request).toHaveBeenCalledWith("mobile-workshops", expect.anything(), expect.objectContaining({ method: "POST" }))
+    expect(sentBody(request)).toEqual({
+      nombre: "Taller 4",
+      color: "#123456",
+      email: "taller4@example.test",
+      password: "Taller#2026",
+    })
+  })
+})
+
+describe("Taller Móvil without an account", () => {
+  const bareDto = { id: "taller-2", nombre: "Taller 5", color: "#654321", activo: true, usuario_id: "cuenta-5", email: "taller5@example.test", estado_cuenta: "pendiente" }
+  const sentBody = (request: ReturnType<typeof vi.fn>) =>
+    JSON.parse((request.mock.calls[0][2] as { body: string }).body) as Record<string, unknown>
+
+  it("deletes the Taller through the edge", async () => {
+    const request = vi.fn().mockResolvedValue({ deleted: true })
+    const api = createAdminApi({ request } as unknown as EdgeAccessClient)
+
+    await expect(api.workshops.delete("taller-2")).resolves.toBeUndefined()
+    expect(request).toHaveBeenCalledWith("mobile-workshops/taller-2", expect.anything(), { method: "DELETE" })
+  })
+
+  it("attaches an account by invitation without a password field", async () => {
+    const request = vi.fn().mockResolvedValue(bareDto)
+    const api = createAdminApi({ request } as unknown as EdgeAccessClient)
+
+    await expect(api.workshops.attachAccount("taller-2", { email: " taller5@example.test ", password: "" }))
+      .resolves.toMatchObject({ id: "taller-2", usuarioId: "cuenta-5", estadoCuenta: "pendiente" })
+    expect(request).toHaveBeenCalledWith("mobile-workshops/taller-2/account", expect.anything(), expect.objectContaining({ method: "POST" }))
+    expect(sentBody(request)).toEqual({ email: "taller5@example.test" })
+  })
+
+  it("attaches an account with a password only when provided", async () => {
+    const request = vi.fn().mockResolvedValue({ ...bareDto, estado_cuenta: "activa" })
+    const api = createAdminApi({ request } as unknown as EdgeAccessClient)
+
+    await api.workshops.attachAccount("taller-2", { email: "taller5@example.test", password: "Taller#2026" })
+    expect(sentBody(request)).toEqual({ email: "taller5@example.test", password: "Taller#2026" })
+  })
+})

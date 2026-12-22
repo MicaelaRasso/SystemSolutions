@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 
 import { edgeApi } from "@/lib/api"
+import { AYUDA_CONTRASENA, LARGO_MINIMO_CONTRASENA, problemaContrasena } from "@/lib/domain/rules"
 import { browserSupabase } from "@/lib/services/edge-transport"
 import { MarcaObligatoria } from "@/components/common/etiqueta-obligatoria"
 import { Button } from "@/components/ui/button"
@@ -61,9 +62,11 @@ export function SeguridadCuenta({ verificationStatus }: { verificationStatus: st
       <header>
         <h1 className="text-2xl font-semibold">Seguridad de la cuenta</h1>
         <p className="text-sm text-muted-foreground">
-          Administrá el email de acceso y recuperá tu contraseña desde la pantalla de ingreso.
+          Administrá el email de acceso y la contraseña. Si olvidaste la contraseña, usá
+          &quot;Olvidé mi contraseña&quot; en la pantalla de ingreso.
         </p>
       </header>
+      <CambiarContrasena email={currentEmail} cargando={loading} />
       <Card>
         <CardHeader>
           <CardTitle>Cambiar email de la cuenta</CardTitle>
@@ -123,5 +126,129 @@ export function SeguridadCuenta({ verificationStatus }: { verificationStatus: st
         </CardContent>
       </Card>
     </div>
+  )
+}
+
+function CambiarContrasena({ email, cargando }: { email: string | null; cargando: boolean }) {
+  const [actual, setActual] = useState("")
+  const [nueva, setNueva] = useState("")
+  const [repetida, setRepetida] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  async function cambiar(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setMessage(null)
+    setError(null)
+    if (!email) return
+    if (!actual) {
+      setError("Ingresá tu contraseña actual.")
+      return
+    }
+    const problema = problemaContrasena(nueva)
+    if (problema) {
+      setError(problema)
+      return
+    }
+    if (nueva !== repetida) {
+      setError("Las contraseñas nuevas no coinciden.")
+      return
+    }
+    if (nueva === actual) {
+      setError("La contraseña nueva debe ser distinta a la actual.")
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      await edgeApi.identity.changePassword(email, actual, nueva)
+      setActual("")
+      setNueva("")
+      setRepetida("")
+      setMessage("Contraseña actualizada. Usala la próxima vez que ingreses.")
+    } catch (err) {
+      setError(err instanceof Error ? `${err.message}.` : "No se pudo actualizar la contraseña.")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const deshabilitado = cargando || submitting || !email
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Cambiar contraseña</CardTitle>
+        <CardDescription>
+          Para confirmar que sos vos, ingresá primero tu contraseña actual.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form className="space-y-4" onSubmit={(event) => void cambiar(event)}>
+          <div className="space-y-2">
+            <Label htmlFor="current-password">
+              Contraseña actual
+              <MarcaObligatoria />
+            </Label>
+            <Input
+              id="current-password"
+              type="password"
+              autoComplete="current-password"
+              required
+              disabled={deshabilitado}
+              value={actual}
+              onChange={(event) => setActual(event.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="new-account-password">
+              Contraseña nueva
+              <MarcaObligatoria />
+            </Label>
+            <Input
+              id="new-account-password"
+              type="password"
+              autoComplete="new-password"
+              minLength={LARGO_MINIMO_CONTRASENA}
+              required
+              disabled={deshabilitado}
+              value={nueva}
+              onChange={(event) => setNueva(event.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">{AYUDA_CONTRASENA}</p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="repeat-account-password">
+              Repetir contraseña nueva
+              <MarcaObligatoria />
+            </Label>
+            <Input
+              id="repeat-account-password"
+              type="password"
+              autoComplete="new-password"
+              minLength={LARGO_MINIMO_CONTRASENA}
+              required
+              disabled={deshabilitado}
+              value={repetida}
+              onChange={(event) => setRepetida(event.target.value)}
+            />
+          </div>
+          {message && (
+            <p role="status" className="text-sm text-green-700">
+              {message}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <Button type="submit" disabled={deshabilitado}>
+            {submitting ? "Guardando…" : "Cambiar contraseña"}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
   )
 }

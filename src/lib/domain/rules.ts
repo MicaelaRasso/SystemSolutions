@@ -396,3 +396,25 @@ export function contactoPropuesto(
   }
   return propuesta
 }
+
+/** Largo mínimo de contraseña para todas las cuentas. */
+export const LARGO_MINIMO_CONTRASENA = 8
+
+/**
+ * Política de contraseñas de la app: mínimo 8 caracteres con al menos una
+ * minúscula, una mayúscula, un número y un carácter especial. Devuelve el
+ * primer problema encontrado o `null` si la contraseña es válida.
+ */
+export function problemaContrasena(contrasena: string): string | null {
+  if (contrasena.length < LARGO_MINIMO_CONTRASENA)
+    return `La contraseña debe tener al menos ${LARGO_MINIMO_CONTRASENA} caracteres.`
+  if (!/\p{Ll}/u.test(contrasena)) return "La contraseña debe incluir al menos una minúscula."
+  if (!/\p{Lu}/u.test(contrasena)) return "La contraseña debe incluir al menos una mayúscula."
+  if (!/\d/.test(contrasena)) return "La contraseña debe incluir al menos un número."
+  if (!/[^\p{L}\p{N}\s]/u.test(contrasena))
+    return "La contraseña debe incluir al menos un carácter especial (por ejemplo ! @ # $ %)."
+  return null
+}
+
+/** Texto de ayuda que acompaña a los campos de contraseña nueva. */
+export const AYUDA_CONTRASENA = `Mínimo ${LARGO_MINIMO_CONTRASENA} caracteres, con minúscula, mayúscula, número y carácter especial.`

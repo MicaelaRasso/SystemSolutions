@@ -1,13 +1,14 @@
 "use client"
 
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Check, Mail, Pencil, Plus, Tablet, Trash2, Truck } from "lucide-react"
+import { Check, KeyRound, Mail, Pencil, Plus, Tablet, Trash2, Truck, UserPlus } from "lucide-react"
 import { Controller, useForm } from "react-hook-form"
 import { toast } from "sonner"
 
 import { EstadoActivoBadge } from "@/components/certificados/badges"
 import { EtiquetaCampo } from "@/components/common/etiqueta-obligatoria"
 import { CampoTexto, FormDialog, PieFormulario } from "@/components/common/form-dialog"
+import { RestablecerContrasenaDialog } from "@/components/common/restablecer-contrasena-dialog"
 import { EmptyState, ErrorState } from "@/components/common/states"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -28,6 +29,9 @@ import { tallerSchema, type TallerInput } from "@/lib/domain/schemas"
 import { qk, useServiceMutation, useTalleres } from "@/lib/hooks/queries"
 import { services, type TallerConCuenta } from "@/lib/services"
 import { cn } from "@/lib/utils"
+
+import { CrearCuentaTallerDialog } from "./crear-cuenta-taller-dialog"
+import { CamposAccesoTaller } from "./taller-acceso-campos"
 
 /** Invalida talleres y todo lo que muestra su nombre o color. */
 const INVALIDAR = [qk.talleres(), ["tareas"], ["tarea"], ["usuarios"]]
@@ -55,6 +59,10 @@ export function TalleresPanel() {
     (id: string) => edgeApi.identity.mobileWorkshops.deleteAccount(id),
     { invalidar: INVALIDAR },
   )
+  const eliminarTaller = useServiceMutation((id: string) => services.talleres.delete(id), {
+    exito: "Taller eliminado",
+    invalidar: INVALIDAR,
+  })
 
   if (isError) return <ErrorState error={error} onRetry={() => refetch()} />
 
@@ -130,7 +138,7 @@ export function TalleresPanel() {
                   />
                   <label htmlFor={`activo-${t.id}`} className="text-sm">
                     {!t.usuarioId
-                      ? "Sin Cuenta de acceso"
+                      ? "Creá una cuenta de acceso para activarlo"
                       : t.activo
                         ? "Puede ingresar desde la tablet"
                         : "Cuenta deshabilitada"}
@@ -159,6 +167,20 @@ export function TalleresPanel() {
                   </Button>
                 )}
                 {t.usuarioId && (
+                  <RestablecerContrasenaDialog
+                    cuentaId={t.usuarioId}
+                    nombre={t.nombre}
+                    pendiente={t.estadoCuenta === "pendiente"}
+                    invalidar={INVALIDAR}
+                    trigger={
+                      <Button variant="outline" size="sm">
+                        <KeyRound />
+                        Restablecer contraseña
+                      </Button>
+                    }
+                  />
+                )}
+                {t.usuarioId && (
                   <Button
                     variant="destructive"
                     size="sm"
@@ -185,6 +207,36 @@ export function TalleresPanel() {
                   >
                     <Trash2 />
                     Eliminar cuenta
+                  </Button>
+                )}
+                {!t.usuarioId && (
+                  <CrearCuentaTallerDialog
+                    taller={t}
+                    invalidar={INVALIDAR}
+                    trigger={
+                      <Button variant="outline" size="sm">
+                        <UserPlus />
+                        Crear cuenta de acceso
+                      </Button>
+                    }
+                  />
+                )}
+                {!t.usuarioId && (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={eliminarTaller.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `¿Eliminar el taller ${t.nombre}? Esta acción no se puede deshacer.`,
+                        )
+                      )
+                        eliminarTaller.mutate(t.id)
+                    }}
+                  >
+                    <Trash2 />
+                    Eliminar taller
                   </Button>
                 )}
               </CardContent>
@@ -233,26 +285,34 @@ function TallerForm({
       email: taller?.email ?? "",
       color: taller?.color ?? libre,
       activo: taller?.activo ?? true,
+      modoAcceso: "invitacion",
+      contrasena: "",
+      repetirContrasena: "",
     },
   })
   const guardar = useServiceMutation(
     async (data: TallerInput) => {
       if (!taller) {
-        await services.talleres.create(data)
-        return { emailChangeRequested: false }
+        const conContrasena = data.modoAcceso === "contrasena"
+        await services.talleres.create({
+          nombre: data.nombre,
+          color: data.color,
+          email: data.email,
+          ...(conContrasena ? { password: data.contrasena } : {}),
+        })
+        return { emailChanged: false, conContrasena }
       }
       await services.talleres.update(taller.id, {
         nombre: data.nombre,
         color: data.color,
         activo: data.activo,
       })
-      const emailChangeRequested =
-        data.email.trim().toLowerCase() !== taller.email.trim().toLowerCase()
-      if (emailChangeRequested) {
+      const emailChanged = data.email.trim().toLowerCase() !== taller.email.trim().toLowerCase()
+      if (emailChanged) {
         if (!taller.usuarioId) throw new Error("Este Taller no tiene una Cuenta de acceso")
-        await edgeApi.identity.mobileWorkshops.requestEmailChange(taller.id, data.email.trim())
+        await edgeApi.identity.mobileWorkshops.changeEmail(taller.id, data.email.trim())
       }
-      return { emailChangeRequested }
+      return { emailChanged, conContrasena: false }
     },
     { invalidar: INVALIDAR },
   )
@@ -264,11 +324,13 @@ function TallerForm({
         guardar.mutate(d, {
           onSuccess: (result) => {
             toast.success(
-              result.emailChangeRequested
-                ? "Enviamos verificaciones al correo actual y al nuevo"
+              result.emailChanged
+                ? "Correo del taller actualizado. La tablet tiene que volver a ingresar con el correo nuevo."
                 : taller
                   ? "Taller actualizado"
-                  : "Taller creado",
+                  : result.conContrasena
+                    ? "Taller creado. Ya puede ingresar con su correo y contraseña."
+                    : "Taller creado. Enviamos la invitación por correo.",
             )
             cerrar()
           },
@@ -298,7 +360,7 @@ function TallerForm({
             />
             <FieldDescription>
               {taller.usuarioId
-                ? "El cambio se aplica al confirmar los enlaces enviados al correo actual y al nuevo."
+                ? "El cambio se aplica al instante y cierra la sesión abierta en la tablet."
                 : "Este Taller no tiene una Cuenta de acceso activa para cambiar el correo."}
             </FieldDescription>
           </Field>
@@ -312,6 +374,7 @@ function TallerForm({
             placeholder="taller4@systemsrl.com.ar"
           />
         )}
+        {!taller && <CamposAccesoTaller form={form} />}
         <Controller
           control={form.control}
           name="color"
@@ -368,7 +431,7 @@ function TallerForm({
                   <FieldDescription>
                     {taller?.usuarioId
                       ? "Si se desactiva, su cuenta no puede ingresar y deja de ofrecerse al asignar tareas."
-                      : "Este Taller no tiene Cuenta de acceso y no puede ingresar."}
+                      : "Creá una cuenta de acceso para activarlo."}
                   </FieldDescription>
                 </FieldContent>
               </Field>

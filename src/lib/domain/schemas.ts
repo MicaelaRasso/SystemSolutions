@@ -4,7 +4,7 @@
 
 import { z } from "zod"
 
-import { finEstimadoValido, MENSAJE_FIN_ESTIMADO } from "./rules"
+import { finEstimadoValido, MENSAJE_FIN_ESTIMADO, problemaContrasena } from "./rules"
 
 const requerido = (campo: string) => z.string().trim().min(1, `${campo} es obligatorio`)
 const opcional = z.string().trim()
@@ -96,13 +96,61 @@ export const patronSchema = z.object({
 })
 export type PatronInput = z.infer<typeof patronSchema>
 
-export const tallerSchema = z.object({
-  nombre: requerido("El nombre"),
-  color: z.string().regex(/^#[0-9a-f]{6}$/i, "Elegí un color"),
-  email: z.email("Email de la cuenta inválido"),
-  activo: z.boolean(),
-})
+/** Valida una contraseña nueva (política compartida con la edge) y su repetición. */
+function validarContrasenaNueva(
+  ctx: z.RefinementCtx,
+  contrasena: string,
+  repetirContrasena: string,
+) {
+  const problema = problemaContrasena(contrasena)
+  if (problema) ctx.addIssue({ code: "custom", path: ["contrasena"], message: problema })
+  else if (contrasena !== repetirContrasena)
+    ctx.addIssue({
+      code: "custom",
+      path: ["repetirContrasena"],
+      message: "Las contraseñas no coinciden.",
+    })
+}
+
+/** Contraseña que un administrador define para otra cuenta (restablecer o alta con contraseña). */
+export const restablecerContrasenaSchema = z
+  .object({ contrasena: z.string(), repetirContrasena: z.string() })
+  .superRefine((t, ctx) => validarContrasenaNueva(ctx, t.contrasena, t.repetirContrasena))
+export type RestablecerContrasenaInput = z.infer<typeof restablecerContrasenaSchema>
+
+/**
+ * Alta y edición de Taller Móvil. Al crear se elige el modo de acceso: invitación por correo, o
+ * contraseña definida por el administrador (la cuenta queda activa sin enviar correo).
+ */
+export const tallerSchema = z
+  .object({
+    nombre: requerido("El nombre"),
+    color: z.string().regex(/^#[0-9a-f]{6}$/i, "Elegí un color"),
+    email: z.email("Email de la cuenta inválido"),
+    activo: z.boolean(),
+    modoAcceso: z.enum(["invitacion", "contrasena"]),
+    contrasena: z.string(),
+    repetirContrasena: z.string(),
+  })
+  .superRefine((t, ctx) => {
+    if (t.modoAcceso === "contrasena")
+      validarContrasenaNueva(ctx, t.contrasena, t.repetirContrasena)
+  })
 export type TallerInput = z.infer<typeof tallerSchema>
+
+/** Cuenta de acceso para un Taller Móvil existente que no tiene: mismos modos que el alta. */
+export const cuentaTallerSchema = z
+  .object({
+    email: z.email("Email de la cuenta inválido"),
+    modoAcceso: z.enum(["invitacion", "contrasena"]),
+    contrasena: z.string(),
+    repetirContrasena: z.string(),
+  })
+  .superRefine((t, ctx) => {
+    if (t.modoAcceso === "contrasena")
+      validarContrasenaNueva(ctx, t.contrasena, t.repetirContrasena)
+  })
+export type CuentaTallerInput = z.infer<typeof cuentaTallerSchema>
 
 export const personaSchema = z.object({
   nombre: requerido("El nombre"),

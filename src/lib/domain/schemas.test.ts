@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 
-import { cierreVisitaVencidaSchema, tareaSchema } from "./schemas"
+import {
+  cierreVisitaVencidaSchema,
+  cuentaTallerSchema,
+  restablecerContrasenaSchema,
+  tallerSchema,
+  tareaSchema,
+} from "./schemas"
 
 const BASE = {
   empresaId: "client-1",
@@ -93,5 +99,108 @@ describe("cierreVisitaVencidaSchema (E4)", () => {
       cierreVisitaVencidaSchema.safeParse({ ...base, tallerId: "workshop-1", fecha: "2026-11-20" })
         .success,
     ).toBe(true)
+  })
+})
+
+describe("tallerSchema - modo de acceso", () => {
+  const base = {
+    nombre: "Taller 4",
+    color: "#123456",
+    email: "taller4@example.test",
+    activo: true,
+    contrasena: "",
+    repetirContrasena: "",
+  }
+  const errores = (valor: Record<string, unknown>) => {
+    const r = tallerSchema.safeParse(valor)
+    return r.success
+      ? {}
+      : Object.fromEntries(r.error.issues.map((i) => [i.path.join("."), i.message]))
+  }
+
+  it("con invitación no pide contraseña", () => {
+    expect(errores({ ...base, modoAcceso: "invitacion" })).toEqual({})
+  })
+
+  it("con contraseña aplica la política de contraseñas", () => {
+    expect(
+      errores({
+        ...base,
+        modoAcceso: "contrasena",
+        contrasena: "corta",
+        repetirContrasena: "corta",
+      }),
+    ).toEqual({
+      contrasena: "La contraseña debe tener al menos 8 caracteres.",
+    })
+  })
+
+  it("con contraseña exige que la repetición coincida", () => {
+    expect(
+      errores({
+        ...base,
+        modoAcceso: "contrasena",
+        contrasena: "Taller#2026",
+        repetirContrasena: "Taller#2025",
+      }),
+    ).toEqual({ repetirContrasena: "Las contraseñas no coinciden." })
+  })
+
+  it("con contraseña válida y repetida pasa", () => {
+    expect(
+      errores({
+        ...base,
+        modoAcceso: "contrasena",
+        contrasena: "Taller#2026",
+        repetirContrasena: "Taller#2026",
+      }),
+    ).toEqual({})
+  })
+})
+
+describe("restablecerContrasenaSchema", () => {
+  const errores = (valor: Record<string, unknown>) => {
+    const r = restablecerContrasenaSchema.safeParse(valor)
+    return r.success
+      ? {}
+      : Object.fromEntries(r.error.issues.map((i) => [i.path.join("."), i.message]))
+  }
+
+  it("aplica la política de contraseñas", () => {
+    expect(errores({ contrasena: "sinmayuscula1!", repetirContrasena: "sinmayuscula1!" })).toEqual({
+      contrasena: "La contraseña debe incluir al menos una mayúscula.",
+    })
+  })
+
+  it("exige que la repetición coincida", () => {
+    expect(errores({ contrasena: "Nueva#2026", repetirContrasena: "Nueva#2025" })).toEqual({
+      repetirContrasena: "Las contraseñas no coinciden.",
+    })
+  })
+
+  it("acepta una contraseña válida y repetida", () => {
+    expect(errores({ contrasena: "Nueva#2026", repetirContrasena: "Nueva#2026" })).toEqual({})
+  })
+})
+
+describe("cuentaTallerSchema", () => {
+  const base = { email: "taller5@example.test", contrasena: "", repetirContrasena: "" }
+
+  it("con invitación solo pide un email válido", () => {
+    expect(cuentaTallerSchema.safeParse({ ...base, modoAcceso: "invitacion" }).success).toBe(true)
+    expect(
+      cuentaTallerSchema.safeParse({ ...base, email: "x", modoAcceso: "invitacion" }).success,
+    ).toBe(false)
+  })
+
+  it("con contraseña aplica la política compartida", () => {
+    const r = cuentaTallerSchema.safeParse({
+      ...base,
+      modoAcceso: "contrasena",
+      contrasena: "corta",
+      repetirContrasena: "corta",
+    })
+    expect(r.success).toBe(false)
+    expect(r.error?.issues[0]?.path).toEqual(["contrasena"])
   })
 })

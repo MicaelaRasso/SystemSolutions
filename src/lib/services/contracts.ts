@@ -101,13 +101,28 @@ export interface TallerConCuenta extends Taller {
 
 export interface TalleresRepo {
   list(): Promise<TallerConCuenta[]>
-  /** Crea el Taller Móvil y envía la invitación de su Cuenta compartida. */
-  create(data: { nombre: string; color: string; email: string }): Promise<TallerConCuenta>
+  /**
+   * Crea el Taller Móvil. Sin `password` envía la invitación de su Cuenta compartida; con
+   * `password` la Cuenta queda activa al instante y no se envía ningún correo.
+   */
+  create(data: {
+    nombre: string
+    color: string
+    email: string
+    password?: string
+  }): Promise<TallerConCuenta>
   /** Desactivar el taller deshabilita también su cuenta. */
   update(
     id: ID,
     data: Partial<{ nombre: string; color: string; email: string; activo: boolean }>,
   ): Promise<TallerConCuenta>
+  /** Elimina un Taller sin Cuenta ni historial (la base rechaza los demás casos). */
+  delete(id: ID): Promise<void>
+  /**
+   * Agrega la Cuenta de acceso a un Taller que no tiene y lo activa. Mismos modos que `create`:
+   * sin `password` invita por email; con `password` la Cuenta queda activa al instante.
+   */
+  attachAccount(id: ID, data: { email: string; password?: string }): Promise<TallerConCuenta>
 }
 
 export interface PersonasRepo {

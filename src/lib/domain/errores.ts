@@ -177,6 +177,29 @@ const MENSAJES: Readonly<Record<string, string>> = {
     "No hay una plantilla de certificado activa. Pedile al administrador que active una.",
   // Cuenta
   "Cuenta is not active": "Tu cuenta no está activa.",
+  "Account was not found": "No se encontró la cuenta.",
+  "Use account security to change your own password":
+    "Para cambiar tu propia contraseña usá «Seguridad de la cuenta».",
+  "Only a Súper administrador can set administrator passwords":
+    "Solo un Súper administrador puede restablecer la contraseña de un administrador.",
+  "Only a Súper administrador can provision administrator accounts":
+    "Solo un Súper administrador puede crear cuentas de administrador.",
+  "This account password cannot be set by an administrator":
+    "La contraseña de esta cuenta no se puede restablecer desde el panel.",
+  // Talleres Móviles: eliminar y agregar cuenta
+  "Taller not found": "No se encontró el taller móvil.",
+  "Only an active Administrador can delete a Taller":
+    "Solo un administrador activo puede eliminar un taller móvil.",
+  "Only an active Administrador can create a Taller account":
+    "Solo un administrador activo puede crear la cuenta de un taller móvil.",
+  "Delete the workshop account before deleting the workshop":
+    "Primero eliminá la cuenta del taller y después el taller.",
+  "This workshop has history and cannot be deleted; keep it inactive":
+    "El taller tiene historial (solicitudes, visitas o jornadas) y no se puede eliminar: dejalo inactivo.",
+  "This workshop already has an account": "El taller móvil ya tiene una cuenta de acceso.",
+  "Only an active Administrador can manage Taller Móvil accounts":
+    "Solo un administrador activo puede administrar las cuentas de los talleres móviles.",
+  "Taller Móvil account was not found": "No se encontró la cuenta del taller móvil.",
 }
 
 /** Restricciones con nombre propio, detectadas dentro del mensaje de Postgres. */
